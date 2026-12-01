@@ -13,6 +13,103 @@ SCRIPT = Path(__file__).parents[1] / "src" / "update-stats.sh"
 
 
 class DetailedStatsTests(unittest.TestCase):
+    def test_stale_saved_column_filters_show_current_values(self):
+        if shutil.which("node") is None:
+            self.skipTest("Node.js is required to exercise dashboard behavior")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            results = root / "results"
+            results.mkdir()
+            site = root / "site"
+            env = os.environ.copy()
+            env.update({
+                "RESULTS_DIR": str(results),
+                "SITE_DIR": str(site),
+                "GITHUB_RUN_NUMBER": "1",
+                "GITHUB_RUN_ID": "run-1",
+                "GITHUB_SERVER_URL": "https://github.com",
+                "GITHUB_REPOSITORY": "owner/repo",
+            })
+            subprocess.run(
+                ["bash", str(SCRIPT)],
+                check=True,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            dashboard = (site / "stats" / "index.html").read_text()
+            start = dashboard.index("function checkboxFilter(")
+            end = dashboard.index("function durationAtPercentile(", start)
+            filter_function = dashboard[start:end]
+            subprocess.run(
+                ["node", "-e", """
+                    const assert = require('assert');
+                    const statusInputs = [{checked: false}, {checked: true}];
+                    const statusSummary = {textContent: ''};
+                    const document = {
+                      getElementById(id) { return id === 'test-filter-status-summary' ? statusSummary : null; }
+                    };
+                    const testsBox = {
+                      querySelectorAll(selector) {
+                        return selector === '.test-filter-status' ? statusInputs : [];
+                      }
+                    };
+                    const savedPrefs = {
+                      'test-filter-source': ['playwright.json'],
+                      'test-filter-status': ['failed'],
+                      'test-filter-change': []
+                    };
+                    const esc = value => String(value);
+                    const changeLabel = value => value;
+                """ + filter_function + """
+                    const source = checkboxFilter('test-filter-source', ['shell-tests.xml']);
+                    assert.ok(source.includes('value="shell-tests.xml" checked'));
+                    assert.ok(!source.includes('selected'));
+                    const status = checkboxFilter('test-filter-status', ['passed', 'failed']);
+                    assert.ok(!status.includes('value="passed" checked'));
+                    assert.ok(status.includes('value="failed" checked'));
+                    assert.ok(status.includes('Filter statuses (1/2 selected)'));
+                    updateFilterSummary('test-filter-status');
+                    assert.strictEqual(statusSummary.textContent, 'Filter statuses (1/2 selected)');
+                    statusInputs[1].checked = false;
+                    updateFilterSummary('test-filter-status');
+                    assert.strictEqual(statusSummary.textContent, 'Filter statuses (0/2 selected)');
+                    const changes = checkboxFilter('test-filter-change', ['new', 'changed']);
+                    assert.doesNotMatch(changes, /checked/);
+                    assert.ok(changes.includes('Filter changes (0/2 selected)'));
+                """],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+    def test_custom_stats_subdirectory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            results = root / "results"
+            results.mkdir()
+            (root / "shell.xml").write_text(
+                '<testsuite name="suite"><testcase classname="suite" name="works"/></testsuite>'
+            )
+            env = os.environ.copy()
+            env.update({
+                "RESULTS_DIR": str(results),
+                "SITE_DIR": str(root / "site"),
+                "STATS_SUBDIRECTORY": "reusable-stats",
+                "SHELL_TESTS_XML": str(root / "shell.xml"),
+                "GITHUB_RUN_NUMBER": "22",
+                "GITHUB_RUN_ID": "run-22",
+                "GITHUB_SERVER_URL": "https://github.com",
+                "GITHUB_REPOSITORY": "owner/repo",
+            })
+            subprocess.run(["bash", str(SCRIPT)], check=True, env=env, capture_output=True, text=True)
+
+            stats = root / "site" / "reusable-stats"
+            self.assertTrue((stats / "runs.json").is_file())
+            self.assertTrue((stats / "index.html").is_file())
+            self.assertFalse((root / "site" / "stats").exists())
+
     def test_test_rows_open_detail_with_execution_history(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
